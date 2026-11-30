@@ -18,6 +18,8 @@ WordDictionary::WordDictionary() {
   add("dup", "a → a a", "Duplicate top of stack", "Stack");
   add("drop", "a →", "Discard top of stack", "Stack");
   add("swap", "a b → b a", "Swap top two items", "Stack");
+  add("over", "a b → a b a", "Copy the second item onto the top", "Stack");
+  add("rot", "a b c → b c a", "Rotate the top three items", "Stack");
   add(".", "a →", "Print value to the event log", "Stack");
 
   add("=", "a b → flag", "Equality (numbers, strings, arrays, objects)", "Logic");
@@ -43,9 +45,10 @@ WordDictionary::WordDictionary() {
   add("UNTIL", "BEGIN … cond UNTIL", "Repeat while condition is false", "Control");
   add("WHILE", "BEGIN cond WHILE body REPEAT", "Condition before body", "Control");
   add("REPEAT", "BEGIN … WHILE … REPEAT", "End of WHILE loop", "Control");
-  add("DO", "limit start DO … LOOP", "Counted loop [start, limit)", "Control");
+  add("DO", "limit start DO … LOOP", "Counted loop [start, limit); empty if start ≥ limit",
+      "Control");
   add("LOOP", "DO … LOOP", "End of DO loop", "Control");
-  add("I", "— → index", "Current DO index", "Control");
+  add("I", "— → index", "Innermost DO index, including inside called words", "Control");
   add(":", ": name … ;", "Define a word (call model)", "Control");
   add(";", ": name … ;", "End of word definition", "Control");
 
@@ -66,6 +69,7 @@ WordDictionary::WordDictionary() {
   add("HALT", "—", "Stop execution", "Ending");
 
   add("RANDOM", "min max → n", "Integer in [min, max] inclusive", "Misc");
+  add("SEED", "n →", "Set the random seed", "Misc");
   add("DELAY", "ms →", "Pause (ms); GUI uses a timer", "Misc");
   add("SAVE", "slot →", "Save progress to .gqsave", "Misc");
   add("LOAD", "slot →", "Load; jump to saved scene", "Misc");

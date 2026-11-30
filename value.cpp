@@ -2,7 +2,7 @@
 
 #include <cctype>
 #include <charconv>
-#include <sstream>
+#include <limits>
 #include <stdexcept>
 #include <string_view>
 
@@ -173,9 +173,18 @@ Value parse_json_value(std::string_view s, size_t &i) {
   if (!saw_digit)
     throw std::runtime_error("JSON: value expected");
   std::string num(s.substr(start, i - start));
-  if (is_real)
-    return std::stod(num);
-  return static_cast<Number>(std::stoll(num));
+  if (is_real) {
+    Real r = 0;
+    const auto parsed = std::from_chars(num.data(), num.data() + num.size(), r);
+    if (parsed.ec != std::errc{} || parsed.ptr != num.data() + num.size())
+      throw std::runtime_error("JSON: bad real");
+    return r;
+  }
+  Number n = 0;
+  const auto parsed = std::from_chars(num.data(), num.data() + num.size(), n);
+  if (parsed.ec != std::errc{} || parsed.ptr != num.data() + num.size())
+    throw std::runtime_error("JSON: bad integer");
+  return n;
 }
 
 } // namespace
@@ -245,14 +254,20 @@ bool values_equal(const Value &a, const Value &b) {
   return false;
 }
 
+std::string format_real(Real r) {
+  char buf[64];
+  const auto result = std::to_chars(buf, buf + sizeof(buf), r, std::chars_format::general,
+                                    std::numeric_limits<Real>::max_digits10);
+  if (result.ec != std::errc{})
+    throw std::runtime_error("failed to format real");
+  return std::string(buf, result.ptr);
+}
+
 std::string value_to_string(const Value &v) {
   if (std::holds_alternative<Number>(v))
     return std::to_string(std::get<Number>(v));
-  if (std::holds_alternative<Real>(v)) {
-    std::ostringstream os;
-    os << std::get<Real>(v);
-    return os.str();
-  }
+  if (std::holds_alternative<Real>(v))
+    return format_real(std::get<Real>(v));
   if (std::holds_alternative<String>(v))
     return std::get<String>(v);
   return value_to_json(v);
@@ -261,11 +276,8 @@ std::string value_to_string(const Value &v) {
 std::string value_to_json(const Value &v) {
   if (std::holds_alternative<Number>(v))
     return std::to_string(std::get<Number>(v));
-  if (std::holds_alternative<Real>(v)) {
-    std::ostringstream os;
-    os << std::get<Real>(v);
-    return os.str();
-  }
+  if (std::holds_alternative<Real>(v))
+    return format_real(std::get<Real>(v));
   if (std::holds_alternative<String>(v))
     return "\"" + json_escape(std::get<String>(v)) + "\"";
   if (std::holds_alternative<Array>(v)) {

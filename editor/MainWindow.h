@@ -4,6 +4,7 @@
 #include "vm.h"
 
 #include <QMainWindow>
+#include <QPointer>
 #include <memory>
 
 class CodeEditor;
@@ -11,6 +12,7 @@ class QListWidget;
 class QPlainTextEdit;
 class QLabel;
 class QComboBox;
+class QDialog;
 
 class MainWindow : public QMainWindow {
   Q_OBJECT
@@ -28,6 +30,7 @@ private slots:
   void saveFileAs();
   void checkCompile();
   void showBytecode();
+  void findReplace();
   void debugStart();
   void debugContinue();
   void debugStep();
@@ -62,4 +65,5 @@ private:
   VM m_vm;
   bool m_debugging = false;
   bool m_running = false;
+  QPointer<QDialog> m_findDialog;
 };

@@ -2,7 +2,9 @@
 
 #include "init.h"
 
+#include <cstdint>
 #include <functional>
+#include <map>
 #include <random>
 #include <string>
 #include <unordered_map>
@@ -17,7 +19,8 @@ public:
   std::string current_scene; // last SCENE / GOTO name (for SAVE)
 
   std::unordered_map<std::string, Value> variables;
-  std::unordered_map<std::string, size_t> inventory;
+  /// Insertion is not preserved; iteration order is by item name.
+  std::map<std::string, size_t> inventory;
 
   std::string quest_title;
   std::string quest_author;
@@ -37,9 +40,19 @@ public:
 
   std::mt19937 rng;
 
-  // Return addresses after CALL; also (limit, index) pairs for DO/LOOP
-  // DO/LOOP stores limit then index (index on top).
+  // Return addresses for CALL / ;
   std::vector<size_t> return_stack;
+
+  // DO/LOOP frames, separate from the return stack so I works inside colon words.
+  struct LoopFrame {
+    Number limit = 0;
+    Number index = 0;
+  };
+  std::vector<LoopFrame> loop_stack;
+
+  /// Instructions allowed in one run() / continue before an infinite loop is reported.
+  static constexpr std::uint64_t kMaxStepsPerTurn = 1'000'000;
+  std::uint64_t steps_left = kMaxStepsPerTurn;
 
   // Save directory; empty means relative "saves"
   std::string save_directory = "saves";
@@ -71,6 +84,7 @@ public:
   static Real to_real(const Value &v);
 
   void reset();
+  void reset_step_budget();
   void emit_text(const std::string &s);
   void emit_canvas(std::string op);
   void run();
@@ -86,7 +100,7 @@ public:
   void load_game(const std::string &slot);
 
   VM() : rng(std::random_device{}()) {}
-  explicit VM(Number seed) : rng(seed) {}
+  explicit VM(Number seed) : rng(static_cast<std::mt19937::result_type>(seed)) {}
 
-  void setSeed(Number seed) { rng.seed(seed); }
+  void setSeed(Number seed) { rng.seed(static_cast<std::mt19937::result_type>(seed)); }
 };

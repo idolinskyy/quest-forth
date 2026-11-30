@@ -475,8 +475,16 @@ TEST_CASE("WAIT_CHOICE without CHOICE throws", "[engine]") {
 TEST_CASE("GOTO missing scene throws", "[engine]") {
   Compiler compiler;
   VM vm;
-  compiler.compile("GOTO: nowhere", vm);
-  REQUIRE_THROWS_AS(vm.run(), std::runtime_error);
+  bool threw = false;
+  try {
+    compiler.compile("GOTO: nowhere", vm);
+  } catch (const std::exception &e) {
+    threw = true;
+    const std::string msg = e.what();
+    REQUIRE(msg.find("line 1") != std::string::npos);
+    REQUIRE(msg.find("GOTO target not found: nowhere") != std::string::npos);
+  }
+  REQUIRE(threw);
 }
 
 TEST_CASE("dot prints numbers and strings", "[engine]") {
@@ -1177,6 +1185,206 @@ TEST_CASE("SAVE LOAD with array and object", "[engine]") {
     auto npc = std::get<Object>(vm.variables["npc"]);
     REQUIRE(std::get<Number>(npc->fields["hp"]) == 5);
     REQUIRE(std::get<String>(npc->fields["name"]) == "Bob");
+  }
+
+  fs::remove_all(save_dir);
+}
+
+TEST_CASE("DO loop is half-open and I works inside colon words", "[engine]") {
+  Compiler compiler;
+  VM vm;
+
+  compiler.compile(R"(
+    0 "n" !
+    5 5 DO
+      1 "n" !
+    LOOP
+    "n" @
+  )",
+                   vm);
+  vm.run();
+  REQUIRE(top_int(vm) == 0);
+
+  vm.reset();
+  compiler.compile(R"(
+    0 "sum" !
+    -1 -4 DO
+      I "sum" @ + "sum" !
+    LOOP
+    "sum" @
+  )",
+                   vm);
+  vm.run();
+  REQUIRE(top_int(vm) == -9); // -4 + -3 + -2
+
+  vm.reset();
+  compiler.compile(R"(
+    : addI I "sum" @ + "sum" ! ;
+    0 "sum" !
+    4 1 DO
+      addI
+    LOOP
+    "sum" @
+  )",
+                   vm);
+  vm.run();
+  REQUIRE(top_int(vm) == 6); // 1+2+3
+}
+
+TEST_CASE("scene entry drops unshown choices", "[engine]") {
+  Compiler compiler;
+  VM vm;
+  compiler.compile(R"(
+    SCENE: a
+      "old" CHOICE
+      GOTO: b
+    ;SCENE
+    SCENE: b
+      "new" CHOICE
+      WAIT_CHOICE
+    ;SCENE
+  )",
+                   vm);
+  vm.run();
+  REQUIRE(vm.pending_choices.size() == 1);
+  REQUIRE(vm.pending_choices[0] == "new");
+}
+
+TEST_CASE("integer arithmetic stays exact past the double mantissa", "[engine]") {
+  Compiler compiler;
+  VM vm;
+  compiler.compile("9007199254740993 1 -", vm);
+  vm.run();
+  REQUIRE(top_int(vm) == 9007199254740992);
+
+  vm.reset();
+  compiler.compile("9223372036854775807 1 +", vm);
+  REQUIRE_THROWS_WITH(vm.run(), "Integer overflow in '+'");
+}
+
+TEST_CASE("over rot and SEED", "[engine]") {
+  Compiler compiler;
+  VM vm;
+  compiler.compile("1 2 over", vm);
+  vm.run();
+  REQUIRE(vm.data_stack.size() == 3);
+  REQUIRE(top_int(vm) == 1);
+  vm.pop();
+  REQUIRE(top_int(vm) == 2);
+  vm.pop();
+  REQUIRE(top_int(vm) == 1);
+
+  vm.reset();
+  compiler.compile("1 2 3 rot", vm);
+  vm.run();
+  REQUIRE(top_int(vm) == 1);
+  vm.pop();
+  REQUIRE(top_int(vm) == 3);
+  vm.pop();
+  REQUIRE(top_int(vm) == 2);
+
+  vm.reset();
+  compiler.compile(R"(42 SEED 0 1000 RANDOM 42 SEED 0 1000 RANDOM =)", vm);
+  vm.run();
+  REQUIRE(top_int(vm) == 1);
+}
+
+TEST_CASE("execution step limit stops a tight loop", "[engine]") {
+  Compiler compiler;
+  VM vm;
+  compiler.compile("BEGIN 0 UNTIL", vm);
+  bool threw = false;
+  try {
+    vm.run();
+  } catch (const std::exception &e) {
+    threw = true;
+    REQUIRE(std::string(e.what()).find("Execution step limit exceeded") != std::string::npos);
+  }
+  REQUIRE(threw);
+}
+
+TEST_CASE("compile errors include the source line", "[engine]") {
+  Compiler compiler;
+  VM vm;
+  bool threw = false;
+  try {
+    compiler.compile("\nfoobar", vm);
+  } catch (const std::exception &e) {
+    threw = true;
+    const std::string msg = e.what();
+    REQUIRE(msg.find("line 2") != std::string::npos);
+    REQUIRE(msg.find("Unknown word: foobar") != std::string::npos);
+  }
+  REQUIRE(threw);
+
+  threw = false;
+  try {
+    compiler.compile("1 ( never closed", vm);
+  } catch (const std::exception &e) {
+    threw = true;
+    REQUIRE(std::string(e.what()).find("Unclosed block comment") != std::string::npos);
+  }
+  REQUIRE(threw);
+
+  threw = false;
+  try {
+    compiler.compile("SCENE: a ;SCENE SCENE: a ;SCENE", vm);
+  } catch (const std::exception &e) {
+    threw = true;
+    REQUIRE(std::string(e.what()).find("Duplicate scene: a") != std::string::npos);
+  }
+  REQUIRE(threw);
+}
+
+TEST_CASE("SAVE LOAD keeps pipes, newlines, and real precision", "[engine]") {
+  namespace fs = std::filesystem;
+  const fs::path save_dir = fs::temp_directory_path() / "gq_test_saves_pipe";
+  fs::create_directories(save_dir);
+  Real saved_real = 0;
+
+  {
+    Compiler compiler;
+    VM vm;
+    vm.save_directory = save_dir.string();
+    compiler.compile(R"(
+      SCENE: room
+        "a|b" "note" !
+        "line\nnext" "text" !
+        1.2345678901234567 "r" !
+        "slot_pipe" SAVE
+        HALT
+      ;SCENE
+    )",
+                     vm);
+    vm.run();
+    saved_real = std::get<Real>(vm.variables["r"]);
+  }
+
+  {
+    Compiler compiler;
+    VM vm;
+    vm.save_directory = save_dir.string();
+    compiler.compile(R"(
+      SCENE: boot
+        "slot_pipe" LOAD
+      ;SCENE
+      SCENE: room
+        "note" @
+      ;SCENE
+    )",
+                     vm);
+    vm.run();
+    REQUIRE(std::get<String>(vm.data_stack.back()) == "a|b");
+    REQUIRE(std::get<String>(vm.variables["text"]) == "line\nnext");
+    REQUIRE(std::get<Real>(vm.variables["r"]) == saved_real);
+  }
+
+  {
+    Compiler compiler;
+    VM vm;
+    vm.save_directory = save_dir.string();
+    compiler.compile(R"("../outside" SAVE)", vm);
+    REQUIRE_THROWS_WITH(vm.run(), "SAVE: slot name must not contain a path separator");
   }
 
   fs::remove_all(save_dir);

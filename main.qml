@@ -89,6 +89,23 @@ Window {
 
     Shortcut { sequence: StandardKey.Open; onActivated: openDialog.open() }
     Shortcut { sequence: StandardKey.Quit; onActivated: Qt.quit() }
+
+    component ChoiceKey: Shortcut {
+        property int choiceIndex: 0
+        sequence: String(choiceIndex + 1)
+        enabled: gameController && !gameController.mainMenuVisible && !gameController.isGameOver
+                 && !gameController.hasScriptError && gameController.choices.length > choiceIndex
+        onActivated: gameController.makeChoice(choiceIndex)
+    }
+    ChoiceKey { choiceIndex: 0 }
+    ChoiceKey { choiceIndex: 1 }
+    ChoiceKey { choiceIndex: 2 }
+    ChoiceKey { choiceIndex: 3 }
+    ChoiceKey { choiceIndex: 4 }
+    ChoiceKey { choiceIndex: 5 }
+    ChoiceKey { choiceIndex: 6 }
+    ChoiceKey { choiceIndex: 7 }
+    ChoiceKey { choiceIndex: 8 }
     Shortcut {
         sequence: "Escape"
         enabled: gameController && gameController.mainMenuVisible && root.menuTab === "history"
@@ -155,6 +172,11 @@ Window {
                     Layout.maximumWidth: 220
                 }
 
+                GhostButton {
+                    text: "Restart"
+                    accent: root.clrTextDim
+                    onClicked: if (gameController) gameController.restartQuest()
+                }
                 GhostButton {
                     text: "Open…"
                     accent: root.clrTextDim
@@ -493,10 +515,11 @@ Window {
         color: "#cc0e1016"
         z: 100
         visible: opacity > 0
-        opacity: gameController && gameController.isGameOver ? 1.0 : 0.0
+        opacity: gameController && (gameController.isGameOver || gameController.hasScriptError) ? 1.0 : 0.0
         Behavior on opacity { NumberAnimation { duration: 280 } }
 
-        readonly property bool isWin: gameController && gameController.gameOutcome === "victory"
+        readonly property bool isError: gameController && gameController.hasScriptError && !gameController.isGameOver
+        readonly property bool isWin: !isError && gameController && gameController.gameOutcome === "victory"
         readonly property color themeColor: isWin ? root.clrWin : root.clrLoss
 
         MouseArea { anchors.fill: parent }
@@ -517,7 +540,8 @@ Window {
                 spacing: 14
 
                 Text {
-                    text: endOverlay.isWin ? "Quest complete" : "Quest failed"
+                    text: endOverlay.isError ? "Script error"
+                          : (endOverlay.isWin ? "Quest complete" : "Quest failed")
                     color: endOverlay.themeColor
                     font.family: root.fontUi
                     font.bold: true
@@ -526,7 +550,8 @@ Window {
                 }
 
                 Text {
-                    text: gameController ? gameController.endMessage : ""
+                    text: endOverlay.isError ? (gameController ? gameController.scriptError : "")
+                          : (gameController ? gameController.endMessage : "")
                     color: root.clrStory
                     font.family: root.fontStory
                     font.pointSize: 14
@@ -540,7 +565,8 @@ Window {
 
                 Button {
                     id: restartBtn
-                    text: endOverlay.isWin ? "Play again" : "Try again"
+                    text: endOverlay.isError ? "Restart"
+                          : (endOverlay.isWin ? "Play again" : "Try again")
                     Layout.fillWidth: true
                     Layout.preferredHeight: 40
                     onClicked: if (gameController) gameController.restartQuest()

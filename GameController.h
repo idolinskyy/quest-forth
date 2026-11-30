@@ -30,6 +30,8 @@ class GameController : public QObject {
   Q_PROPERTY(bool canvasVisible READ canvasVisible NOTIFY canvasOpsChanged)
   Q_PROPERTY(QVariantList playHistory READ playHistory NOTIFY playHistoryChanged)
   Q_PROPERTY(QVariantMap playStats READ playStats NOTIFY playHistoryChanged)
+  Q_PROPERTY(bool hasScriptError READ hasScriptError NOTIFY scriptErrorChanged)
+  Q_PROPERTY(QString scriptError READ scriptError NOTIFY scriptErrorChanged)
   Q_PROPERTY(
     bool historyVisible READ historyVisible WRITE setHistoryVisible NOTIFY historyVisibleChanged)
 
@@ -54,6 +56,8 @@ public:
   QVariantList playHistory() const;
   QVariantMap playStats() const;
   bool historyVisible() const;
+  bool hasScriptError() const;
+  QString scriptError() const;
 
   Q_INVOKABLE void loadQuestFile(const QUrl &fileUrl);
   Q_INVOKABLE void loadQuestPath(const QString &localPath);
@@ -78,6 +82,7 @@ signals:
   void canvasOpsChanged();
   void playHistoryChanged();
   void historyVisibleChanged();
+  void scriptErrorChanged();
 
 private:
   void bindVmCallbacks();
@@ -89,6 +94,7 @@ private:
   void setMainMenuVisible(bool visible);
   void resumeAfterDelay();
   void recordPlayResult(GameOutcome outcome, const QString &message);
+  void reportScriptError(const QString &message);
   void loadPlayHistory();
   void savePlayHistory() const;
   void rebuildPlayStats();
@@ -113,6 +119,7 @@ private:
   bool m_mainMenuVisible = true;
   bool m_questLoaded = false;
   bool m_historyVisible = false;
+  QString m_scriptError;
   class QTimer *m_delayTimer = nullptr;
 
   QString m_currentQuestPath;

@@ -1,10 +1,11 @@
 #include "vm.h"
 
+#include <charconv>
 #include <cmath>
 #include <filesystem>
 #include <fstream>
-#include <sstream>
 #include <stdexcept>
+#include <string>
 #include <utility>
 #include <variant>
 
@@ -87,6 +88,8 @@ void VM::reset() {
   is_waiting_delay = false;
   pending_delay_ms = 0;
   ip = 0;
+  loop_stack.clear();
+  reset_step_budget();
   outcome = GameOutcome::InProgress;
   finish_message.clear();
   quest_title.clear();
@@ -95,6 +98,8 @@ void VM::reset() {
   current_location.clear();
   current_scene.clear();
 }
+
+void VM::reset_step_budget() { steps_left = kMaxStepsPerTurn; }
 
 void VM::emit_text(const std::string &s) {
   if (onOutput)
@@ -108,14 +113,11 @@ void VM::emit_canvas(std::string op) {
 }
 
 void VM::run() {
+  reset_step_budget();
   while (ip < code.size() && !is_waiting_choice && !is_waiting_delay &&
          outcome == GameOutcome::InProgress) {
-    const auto &cell = code[ip++];
-    if (std::holds_alternative<Primitive>(cell)) {
-      std::get<Primitive>(cell)(*this);
-    } else {
-      throw std::runtime_error("Attempted to execute an operand as an instruction");
-    }
+    if (!step_once())
+      break;
   }
 }
 
@@ -123,6 +125,11 @@ bool VM::step_once() {
   if (ip >= code.size() || is_waiting_choice || is_waiting_delay ||
       outcome != GameOutcome::InProgress)
     return false;
+  if (steps_left == 0) {
+    throw std::runtime_error("Execution step limit exceeded (" + std::to_string(kMaxStepsPerTurn) +
+                             " instructions)");
+  }
+  --steps_left;
   const auto &cell = code[ip++];
   if (!std::holds_alternative<Primitive>(cell))
     throw std::runtime_error("Attempted to execute an operand as an instruction");
@@ -176,13 +183,23 @@ static std::string unescape_field(const std::string &s) {
   return out;
 }
 
-void VM::save_game(const std::string &slot) {
-  if (slot.empty())
-    throw std::runtime_error("SAVE: empty slot name");
+static fs::path save_file_path(const fs::path &dir, const std::string &slot, const char *op) {
+  auto bad = [&](const char *why) { throw std::runtime_error(std::string(op) + ": " + why); };
+  if (slot.empty() || slot == "." || slot == "..")
+    bad("invalid slot name");
+  if (slot.find('/') != std::string::npos || slot.find('\\') != std::string::npos ||
+      slot.find('\0') != std::string::npos)
+    bad("slot name must not contain a path separator");
+  const fs::path file(slot + ".gqsave");
+  if (file.is_absolute() || file.has_parent_path())
+    bad("invalid slot name");
+  return dir / file;
+}
 
+void VM::save_game(const std::string &slot) {
   fs::path dir = save_directory.empty() ? fs::path("saves") : fs::path(save_directory);
   fs::create_directories(dir);
-  fs::path path = dir / (slot + ".gqsave");
+  fs::path path = save_file_path(dir, slot, "SAVE");
 
   std::ofstream out(path);
   if (!out)
@@ -202,7 +219,7 @@ void VM::save_game(const std::string &slot) {
     if (std::holds_alternative<Number>(val)) {
       out << "var|i|" << escape_field(name) << "|" << std::get<Number>(val) << "\n";
     } else if (std::holds_alternative<Real>(val)) {
-      out << "var|f|" << escape_field(name) << "|" << std::get<Real>(val) << "\n";
+      out << "var|f|" << escape_field(name) << "|" << format_real(std::get<Real>(val)) << "\n";
     } else if (std::holds_alternative<String>(val)) {
       out << "var|s|" << escape_field(name) << "|" << escape_field(std::get<String>(val)) << "\n";
     } else {
@@ -220,11 +237,8 @@ void VM::save_game(const std::string &slot) {
 }
 
 void VM::load_game(const std::string &slot) {
-  if (slot.empty())
-    throw std::runtime_error("LOAD: empty slot name");
-
   fs::path dir = save_directory.empty() ? fs::path("saves") : fs::path(save_directory);
-  fs::path path = dir / (slot + ".gqsave");
+  fs::path path = save_file_path(dir, slot, "LOAD");
 
   std::ifstream in(path);
   if (!in)
@@ -238,17 +252,27 @@ void VM::load_game(const std::string &slot) {
   inventory.clear();
   data_stack.clear();
   return_stack.clear();
+  loop_stack.clear();
   pending_choices.clear();
   is_waiting_choice = false;
   is_waiting_delay = false;
 
+  // Keep escaped separators (\|) inside the field; unescape afterwards.
   auto next_field = [](const std::string &s, size_t &pos) -> std::string {
-    size_t start = pos;
-    while (pos < s.size() && s[pos] != '|')
-      ++pos;
-    std::string part = s.substr(start, pos - start);
-    if (pos < s.size() && s[pos] == '|')
-      ++pos;
+    std::string part;
+    while (pos < s.size()) {
+      if (s[pos] == '\\' && pos + 1 < s.size()) {
+        part.push_back('\\');
+        part.push_back(s[pos + 1]);
+        pos += 2;
+        continue;
+      }
+      if (s[pos] == '|') {
+        ++pos;
+        break;
+      }
+      part.push_back(s[pos++]);
+    }
     return part;
   };
 
@@ -279,9 +303,13 @@ void VM::load_game(const std::string &slot) {
       std::string raw = next_field(line, pos);
       if (kind == "i")
         variables[name] = static_cast<Number>(std::stoll(raw));
-      else if (kind == "f")
-        variables[name] = std::stod(raw);
-      else if (kind == "j")
+      else if (kind == "f") {
+        Real r = 0;
+        const auto parsed = std::from_chars(raw.data(), raw.data() + raw.size(), r);
+        if (parsed.ec != std::errc{} || parsed.ptr != raw.data() + raw.size())
+          throw std::runtime_error("LOAD: bad real value");
+        variables[name] = r;
+      } else if (kind == "j")
         variables[name] = value_from_json(unescape_field(raw));
       else
         variables[name] = unescape_field(raw);

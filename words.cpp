@@ -2,6 +2,7 @@
 
 #include <cstdio>
 #include <iomanip>
+#include <limits>
 #include <map>
 #include <random>
 #include <sstream>
@@ -45,6 +46,27 @@ bool pred_ge(Real a, Real b) { return a >= b; }
 bool pred_lt(Real a, Real b) { return a < b; }
 bool pred_le(Real a, Real b) { return a <= b; }
 
+Number add_ints(Number a, Number b) {
+  Number r = 0;
+  if (__builtin_add_overflow(a, b, &r))
+    throw std::runtime_error("Integer overflow in '+'");
+  return r;
+}
+
+Number sub_ints(Number a, Number b) {
+  Number r = 0;
+  if (__builtin_sub_overflow(a, b, &r))
+    throw std::runtime_error("Integer overflow in '-'");
+  return r;
+}
+
+Number mul_ints(Number a, Number b) {
+  Number r = 0;
+  if (__builtin_mul_overflow(a, b, &r))
+    throw std::runtime_error("Integer overflow in '*'");
+  return r;
+}
+
 } // namespace
 
 void word_lit_int(VM &vm) {
@@ -74,11 +96,10 @@ void word_add(VM &vm) {
   }
   if (VM::is_numeric(left) && VM::is_numeric(right)) {
     const bool any_real = std::holds_alternative<Real>(left) || std::holds_alternative<Real>(right);
-    const Real r = VM::to_real(left) + VM::to_real(right);
-    if (any_real)
-      vm.push(r);
+    if (!any_real)
+      vm.push(add_ints(std::get<Number>(left), std::get<Number>(right)));
     else
-      vm.push(static_cast<Number>(r));
+      vm.push(VM::to_real(left) + VM::to_real(right));
     return;
   }
   throw std::runtime_error("Type error in '+'");
@@ -90,11 +111,10 @@ void word_sub(VM &vm) {
   if (!VM::is_numeric(left) || !VM::is_numeric(right))
     throw std::runtime_error("Type error in '-'");
   const bool any_real = std::holds_alternative<Real>(left) || std::holds_alternative<Real>(right);
-  const Real r = VM::to_real(left) - VM::to_real(right);
-  if (any_real)
-    vm.push(r);
+  if (!any_real)
+    vm.push(sub_ints(std::get<Number>(left), std::get<Number>(right)));
   else
-    vm.push(static_cast<Number>(r));
+    vm.push(VM::to_real(left) - VM::to_real(right));
 }
 
 void word_mul(VM &vm) {
@@ -103,11 +123,10 @@ void word_mul(VM &vm) {
   if (!VM::is_numeric(left) || !VM::is_numeric(right))
     throw std::runtime_error("Type error in '*'");
   const bool any_real = std::holds_alternative<Real>(left) || std::holds_alternative<Real>(right);
-  const Real r = VM::to_real(left) * VM::to_real(right);
-  if (any_real)
-    vm.push(r);
+  if (!any_real)
+    vm.push(mul_ints(std::get<Number>(left), std::get<Number>(right)));
   else
-    vm.push(static_cast<Number>(r));
+    vm.push(VM::to_real(left) * VM::to_real(right));
 }
 
 void word_div(VM &vm) {
@@ -121,6 +140,8 @@ void word_div(VM &vm) {
     Number a = std::get<Number>(left);
     if (b == 0)
       throw std::runtime_error("Division by zero in '/'");
+    if (a == std::numeric_limits<Number>::min() && b == -1)
+      throw std::runtime_error("Integer overflow in '/'");
     vm.push(a / b);
     return;
   }
@@ -135,6 +156,8 @@ void word_mod(VM &vm) {
   Number a = vm.pop_int();
   if (b == 0)
     throw std::runtime_error("Division by zero in 'MOD'");
+  if (a == std::numeric_limits<Number>::min() && b == -1)
+    throw std::runtime_error("Integer overflow in 'MOD'");
   vm.push(a % b);
 }
 
@@ -165,6 +188,23 @@ void word_swap(VM &vm) {
   vm.push(std::move(b));
   vm.push(std::move(a));
 }
+
+void word_over(VM &vm) {
+  if (vm.data_stack.size() < 2)
+    throw std::runtime_error("Stack underflow");
+  vm.push(vm.data_stack[vm.data_stack.size() - 2]);
+}
+
+void word_rot(VM &vm) {
+  Value c = vm.pop();
+  Value b = vm.pop();
+  Value a = vm.pop();
+  vm.push(std::move(b));
+  vm.push(std::move(c));
+  vm.push(std::move(a));
+}
+
+void word_seed(VM &vm) { vm.setSeed(vm.pop_int()); }
 
 void word_dot(VM &vm) {
   Value val = vm.pop();
@@ -284,32 +324,38 @@ void word_return(VM &vm) {
 }
 
 void word_do(VM &vm) {
-  Number start = vm.pop_int();
-  Number limit = vm.pop_int();
-  vm.return_stack.push_back(static_cast<size_t>(limit));
-  vm.return_stack.push_back(static_cast<size_t>(start));
+  if (vm.ip >= vm.code.size() || !std::holds_alternative<Number>(vm.code[vm.ip]))
+    throw std::runtime_error("DO: expected exit address");
+  const Number exit_ip = std::get<Number>(vm.code[vm.ip++]);
+  const Number start = vm.pop_int();
+  const Number limit = vm.pop_int();
+  if (start >= limit) {
+    vm.ip = static_cast<size_t>(exit_ip);
+    return;
+  }
+  vm.loop_stack.push_back(VM::LoopFrame{limit, start});
 }
 
 void word_loop(VM &vm) {
-  if (vm.return_stack.size() < 2)
+  if (vm.loop_stack.empty())
     throw std::runtime_error("LOOP without active DO");
-  Number target = std::get<Number>(vm.code[vm.ip++]);
-  size_t index = vm.return_stack.back();
-  size_t limit = vm.return_stack[vm.return_stack.size() - 2];
-  ++index;
-  if (index < limit) {
-    vm.return_stack.back() = index;
-    vm.ip = static_cast<size_t>(target);
-  } else {
-    vm.return_stack.pop_back();
-    vm.return_stack.pop_back();
-  }
+  if (vm.ip >= vm.code.size() || !std::holds_alternative<Number>(vm.code[vm.ip]))
+    throw std::runtime_error("LOOP: expected body address");
+  const Number body = std::get<Number>(vm.code[vm.ip++]);
+  VM::LoopFrame &frame = vm.loop_stack.back();
+  if (frame.index == std::numeric_limits<Number>::max())
+    throw std::runtime_error("Integer overflow in 'LOOP'");
+  ++frame.index;
+  if (frame.index < frame.limit)
+    vm.ip = static_cast<size_t>(body);
+  else
+    vm.loop_stack.pop_back();
 }
 
 void word_i(VM &vm) {
-  if (vm.return_stack.size() < 2)
+  if (vm.loop_stack.empty())
     throw std::runtime_error("I outside DO loop");
-  vm.push(static_cast<Number>(vm.return_stack.back()));
+  vm.push(vm.loop_stack.back().index);
 }
 
 void word_eq(VM &vm) {
@@ -350,7 +396,10 @@ void word_wait_choice(VM &vm) {
   vm.is_waiting_choice = true;
 }
 
-void word_set_scene(VM &vm) { vm.current_scene = std::get<String>(vm.code[vm.ip++]); }
+void word_set_scene(VM &vm) {
+  vm.current_scene = std::get<String>(vm.code[vm.ip++]);
+  vm.pending_choices.clear();
+}
 
 void word_goto(VM &vm) {
   std::string scene_name = std::get<String>(vm.code[vm.ip++]);
@@ -576,6 +625,8 @@ void register_words(std::unordered_map<std::string, Primitive> &dictionary) {
   dictionary["dup"] = word_dup;
   dictionary["drop"] = word_drop;
   dictionary["swap"] = word_swap;
+  dictionary["over"] = word_over;
+  dictionary["rot"] = word_rot;
   dictionary["."] = word_dot;
 
   dictionary["="] = word_eq;
@@ -608,6 +659,7 @@ void register_words(std::unordered_map<std::string, Primitive> &dictionary) {
   dictionary["KEYS"] = word_keys;
 
   dictionary["RANDOM"] = word_random;
+  dictionary["SEED"] = word_seed;
   dictionary["I"] = word_i;
 
   dictionary["TITLE:"] = word_title;
@@ -667,8 +719,8 @@ const std::unordered_map<Primitive, std::string> &primitive_names() {
 
 bool opcode_takes_operand(const std::string &name) {
   return name == "LIT_INT" || name == "LIT_REAL" || name == "LIT_STR" || name == "0BRANCH" ||
-         name == "BRANCH" || name == "CALL" || name == "LOOP" || name == "SET_SCENE" ||
-         name == "GOTO" || name == "SCENE_END";
+         name == "BRANCH" || name == "CALL" || name == "DO" || name == "LOOP" ||
+         name == "SET_SCENE" || name == "GOTO" || name == "SCENE_END";
 }
 
 std::string format_operand(const Cell &cell) {
@@ -716,7 +768,8 @@ namespace {
 
 size_t utf8_codepoints(const std::string &s) {
   size_t n = 0;
-  for (unsigned char c : s) {
+  for (char ch : s) {
+    const auto c = static_cast<unsigned char>(ch);
     if ((c & 0xc0) != 0x80)
       ++n;
   }

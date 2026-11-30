@@ -99,8 +99,7 @@ void GameController::resumeAfterDelay() {
   try {
     m_vm.run();
   } catch (const std::exception &e) {
-    m_logText += QString("[Error after DELAY: %1]\n").arg(e.what());
-    emit logTextChanged();
+    reportScriptError(QString("[Error after DELAY: %1]").arg(e.what()));
   }
 }
 
@@ -112,8 +111,10 @@ void GameController::resetVmState() {
   m_endMessage.clear();
   m_canvasOps.clear();
   m_resultRecorded = false;
+  m_scriptError.clear();
   if (m_delayTimer)
     m_delayTimer->stop();
+  emit scriptErrorChanged();
 }
 
 void GameController::syncInventoryFromVm() {
@@ -139,8 +140,7 @@ void GameController::recompileAndRun(const std::string &script, const QString &e
     m_compiler.compile(script, m_vm);
     m_vm.run();
   } catch (const std::exception &e) {
-    m_logText += QString("[%1: %2]\n").arg(errorPrefix, e.what());
-    emit logTextChanged();
+    reportScriptError(QString("[%1: %2]").arg(errorPrefix, e.what()));
   }
 }
 
@@ -161,6 +161,22 @@ bool GameController::canvasVisible() const { return !m_canvasOps.isEmpty(); }
 QVariantList GameController::playHistory() const { return m_playHistory; }
 QVariantMap GameController::playStats() const { return m_playStats; }
 bool GameController::historyVisible() const { return m_historyVisible; }
+bool GameController::hasScriptError() const { return !m_scriptError.isEmpty(); }
+QString GameController::scriptError() const { return m_scriptError; }
+
+void GameController::reportScriptError(const QString &message) {
+  if (m_delayTimer)
+    m_delayTimer->stop();
+  m_vm.is_waiting_choice = false;
+  m_vm.is_waiting_delay = false;
+  m_vm.pending_choices.clear();
+  m_choices.clear();
+  m_scriptError = message;
+  m_logText += message + "\n";
+  emit logTextChanged();
+  emit choicesChanged();
+  emit scriptErrorChanged();
+}
 
 QString GameController::gameOutcome() const {
   switch (m_vm.outcome) {
@@ -482,6 +498,8 @@ void GameController::returnToMainMenu() {
 void GameController::makeChoice(int index) {
   if (!m_vm.is_waiting_choice)
     return;
+  if (index < 0 || static_cast<size_t>(index) >= m_vm.pending_choices.size())
+    return;
   m_vm.push(int64_t{index + 1});
   m_vm.is_waiting_choice = false;
   m_vm.pending_choices.clear();
@@ -490,7 +508,6 @@ void GameController::makeChoice(int index) {
   try {
     m_vm.run();
   } catch (const std::exception &e) {
-    m_logText += QString("[Runtime error: %1]\n").arg(e.what());
-    emit logTextChanged();
+    reportScriptError(QString("[Runtime error: %1]").arg(e.what()));
   }
 }

@@ -17,6 +17,11 @@ set(ENGINE_SOURCES
 
 add_library(questforth_engine STATIC ${ENGINE_SOURCES})
 target_include_directories(questforth_engine PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+if(MSVC)
+  target_compile_options(questforth_engine PRIVATE /W4)
+else()
+  target_compile_options(questforth_engine PRIVATE -Wall -Wextra)
+endif()
 
 # --- Engine unit tests (no Qt) ---
 enable_testing()
@@ -36,8 +41,10 @@ add_executable(validate_quests tools/validate_quests.cpp)
 target_link_libraries(validate_quests PRIVATE questforth_engine)
 
 # --- Qt GUI apps (optional if Qt6 is installed) ---
-find_package(Qt6 6.2 COMPONENTS Quick Widgets QUIET)
-if(Qt6_FOUND)
+# Search components separately so a missing Quick module still builds the editor.
+find_package(Qt6Widgets 6.2 QUIET)
+find_package(Qt6Quick 6.2 QUIET)
+if(Qt6Widgets_FOUND OR Qt6Quick_FOUND)
   set(CMAKE_AUTOMOC ON)
   set(CMAKE_AUTORCC ON)
   # Keep QML module trees under build/qml/ so they do not clash with binary names.
@@ -84,7 +91,16 @@ if(Qt6_FOUND)
     install(
       TARGETS questforth_app
       BUNDLE DESTINATION .
-      LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR})
+      LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
+      RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+    install(
+      DIRECTORY "${CMAKE_SOURCE_DIR}/quests/"
+      DESTINATION "${CMAKE_INSTALL_BINDIR}/quests"
+      FILES_MATCHING
+      PATTERN "*.forth"
+      PATTERN "*.fth"
+      PATTERN "*.txt"
+      PATTERN "*.md")
   endif()
 
   # --- Quest editor (Widgets) ---
@@ -102,9 +118,14 @@ if(Qt6_FOUND)
     qt_add_executable(questforth_editor ${EDITOR_SOURCES})
     target_link_libraries(questforth_editor PRIVATE questforth_engine Qt6::Widgets)
     target_include_directories(questforth_editor PRIVATE ${CMAKE_SOURCE_DIR}/editor)
+    if(NOT MSVC)
+      target_compile_options(questforth_editor PRIVATE -Wall -Wextra)
+    endif()
     set_target_properties(
       questforth_editor PROPERTIES OUTPUT_NAME QuestForthEditor WIN32_EXECUTABLE TRUE)
+    include(GNUInstallDirs)
+    install(TARGETS questforth_editor RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
   endif()
 else()
-  message(WARNING "Qt6 not found — building engine tests only")
+  message(WARNING "Qt6 Widgets/Quick not found — building engine tests only")
 endif()

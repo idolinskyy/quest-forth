@@ -110,6 +110,8 @@ SCENE: path_a
 2. A scene must not fall through: end with `WAIT_CHOICE`, `GOTO:`,
    `VICTORY` / `DEFEAT` / `FINISH`, or `HALT`.
 3. Otherwise the engine warns and stops.
+4. Scene names are unique. Every `GOTO:` target must exist. Both are compile errors.
+   Entering a scene clears choices that were not yet shown.
 
 `TITLE:` / `AUTHOR:` / `VERSION:` are recommended (title appears in the catalog).
 
@@ -125,6 +127,8 @@ SCENE: path_a
 | `-` `*` `/`         | a b → …   | numbers only; `/0` errors     |
 | `MOD`               | a b → a%b | integers only                 |
 | `dup` `drop` `swap` | …         | stack ops                     |
+| `over`              | a b → a b a | copy the second item        |
+| `rot`               | a b c → b c a | rotate the top three      |
 | `.`                 | a →       | print to the **event log**    |
 
 ---
@@ -197,7 +201,12 @@ limit start DO
 LOOP
 ```
 
-Index runs from `start` inclusive to `limit` exclusive. `I` is the inner index.
+Index runs from `start` inclusive to `limit` exclusive. If `start >= limit`, the body
+does not run. `I` is the innermost index and stays correct inside colon words
+called from the loop.
+
+A single turn (until `WAIT_CHOICE`, `DELAY`, or an ending) stops after
+1 000 000 instructions so a runaway loop cannot freeze the player.
 
 ---
 
@@ -265,6 +274,8 @@ After a click, the 1-based index is on the stack.
 `min max RANDOM` → integer in `[min, max]` inclusive.
 `min == max` returns that value; `min > max` errors.
 
+`n SEED` sets the generator seed. The same seed yields the same sequence.
+
 ---
 
 ## 16. `DELAY`
@@ -283,7 +294,8 @@ After a click, the 1-based index is on the stack.
 Typical pattern: a `boot` scene that `LOAD`s, and checkpoints that `SAVE`.
 Do not put `LOAD` only inside the same scene you resume into without a separate boot entry.
 
-Files live under `saves/` (AppData in the GUI), extension `.gqsave`.
+The slot is a single file name: `/` and `\` are rejected. Files live under `saves/`
+(AppData in the GUI), extension `.gqsave`. Reals are stored with full precision.
 
 ---
 
@@ -327,6 +339,8 @@ mutations via `APPEND` / `[]!` / `{}!` are shared.
 
 `=` compares arrays/objects by deep value. Empty array/object is falsy.
 `SAVE`/`LOAD` persist nested structures.
+`KEYS` and inventory listings are sorted by name, so the order stays stable between runs.
+`KEYS` and inventory listings are sorted by name, so the order is stable between runs.
 
 There are no `[…]` / `{…}` literals — only `ARRAY` / `OBJECT`.
 
@@ -347,7 +361,7 @@ There are no `[…]` / `{…}` literals — only `ARRAY` / `OBJECT`.
 3. Every scene ends with choice / `GOTO:` / ending / `HALT`.
 4. All `GOTO:` targets exist.
 5. Balanced `IF`/`THEN`, loops, and `;`.
-6. Choice index handled after `WAIT_CHOICE`.
+6. Choice index handled after `WAIT_CHOICE`. Compile errors include the source line.
 7. Meaningful victory/defeat messages.
 8. UTF-8; no spaces in scene names.
 
@@ -433,9 +447,9 @@ SCENE: door
 `CANVAS.CLEAR` `CANVAS.COLOR` `CANVAS.LINE` `CANVAS.RECT` `CANVAS.TEXT`  
 `CHOICE` `CLS` `DEFEAT` `DELAY` `DEL` `FINISH` `HALT` `HAS?` `I`  
 `ITEM+` `ITEM-` `ITEM?` `KEYS` `LEN` `LOAD` `LOCATION:` `MOD` `NOT` `OBJECT` `OR`  
-`RANDOM` `SAVE` `TITLE:` `VERSION:` `VICTORY` `WAIT_CHOICE`  
+`RANDOM` `SAVE` `SEED` `TITLE:` `VERSION:` `VICTORY` `WAIT_CHOICE`  
 `[]!` `[]@` `[]POP` `{}!` `{}@`  
-`drop` `dup` `swap`
+`drop` `dup` `over` `rot` `swap`
 
 Anything else is a user word or an “Unknown word” error.
 

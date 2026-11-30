@@ -1,9 +1,9 @@
 #pragma once
 
 #include <cstdint>
+#include <map>
 #include <memory>
 #include <string>
-#include <unordered_map>
 #include <variant>
 #include <vector>
 
@@ -26,7 +26,7 @@ struct ArrayData {
 };
 
 struct ObjectData {
-  std::unordered_map<std::string, Value> fields;
+  std::map<std::string, Value> fields;
 };
 
 using Primitive = void (*)(VM &);
@@ -49,3 +49,5 @@ bool values_equal(const Value &a, const Value &b);
 std::string value_to_string(const Value &v);
 std::string value_to_json(const Value &v);
 Value value_from_json(std::string_view s);
+/// Round-trip decimal for doubles (locale-independent, max_digits10).
+std::string format_real(Real r);

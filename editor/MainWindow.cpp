@@ -17,6 +17,7 @@
 #include <QHBoxLayout>
 #include <QHelpEvent>
 #include <QLabel>
+#include <QLineEdit>
 #include <QListWidget>
 #include <QMenuBar>
 #include <QMessageBox>
@@ -168,8 +169,10 @@ void MainWindow::setupUi() {
   tb->setMovable(false);
   tb->setFloatable(false);
   tb->setIconSize(QSize(16, 16));
-  tb->addAction("Start", this, &MainWindow::debugStart)->setToolTip("Start debugging (F5)");
-  tb->addAction("Continue", this, &MainWindow::debugContinue)->setToolTip("Continue (F5)");
+  tb->addAction("Start", this, &MainWindow::debugStart)
+    ->setToolTip("Restart debugging from the beginning");
+  tb->addAction("Continue", this, &MainWindow::debugContinue)
+    ->setToolTip("Continue, or start if idle (F5)");
   tb->addAction("Step", this, &MainWindow::debugStep)->setToolTip("Step (F10)");
   tb->addAction("Stop", this, &MainWindow::debugStop)->setToolTip("Stop (Shift+F5)");
   tb->addSeparator();
@@ -187,11 +190,15 @@ void MainWindow::setupMenus() {
   file->addSeparator();
   file->addAction("&Quit", QKeySequence::Quit, this, &QWidget::close);
 
+  auto *edit = menuBar()->addMenu("&Edit");
+  edit->addAction("&Find and replace…", QKeySequence::Find, this, &MainWindow::findReplace);
+  edit->addAction("Find and replace…", QKeySequence::Replace, this, &MainWindow::findReplace);
+
   auto *run = menuBar()->addMenu("&Run");
   run->addAction("Check compile", QKeySequence(Qt::Key_F7), this, &MainWindow::checkCompile);
   run->addAction("Show bytecode…", QKeySequence(Qt::Key_F8), this, &MainWindow::showBytecode);
   run->addSeparator();
-  run->addAction("Start debugging", QKeySequence(Qt::Key_F5), this, &MainWindow::debugStart);
+  run->addAction("Start debugging", this, &MainWindow::debugStart);
   run->addAction("Continue", QKeySequence(Qt::Key_F5), this, &MainWindow::debugContinue);
   run->addAction("Step", QKeySequence(Qt::Key_F10), this, &MainWindow::debugStep);
   run->addAction("Stop", QKeySequence(Qt::ShiftModifier | Qt::Key_F5), this,
@@ -205,7 +212,8 @@ void MainWindow::setupMenus() {
                              "• Syntax highlighting\n"
                              "• Word autocomplete (Ctrl+Space or while typing)\n"
                              "• Hover help for words\n"
-                             "• Debugging: F5 start/continue, F10 step, stack/vars/choices\n"
+                             "• Find and replace: Ctrl+F / Ctrl+H\n"
+                             "• Debugging: F5 continue (starts if idle), F10 step\n"
                              "• Bytecode view: F8\n\n"
                              "Full language spec: LANGUAGE.md");
   });
@@ -461,6 +469,98 @@ void MainWindow::showBytecode() {
   dlg->show();
 }
 
+void MainWindow::findReplace() {
+  if (m_findDialog) {
+    m_findDialog->show();
+    m_findDialog->raise();
+    m_findDialog->activateWindow();
+    return;
+  }
+
+  auto *dlg = new QDialog(this);
+  dlg->setAttribute(Qt::WA_DeleteOnClose);
+  dlg->setWindowTitle(QStringLiteral("Find and replace"));
+  dlg->setModal(false);
+  m_findDialog = dlg;
+
+  auto *findEdit = new QLineEdit(dlg);
+  findEdit->setPlaceholderText(QStringLiteral("Find"));
+  auto *replEdit = new QLineEdit(dlg);
+  replEdit->setPlaceholderText(QStringLiteral("Replace with"));
+  const QString selected = m_editor->textCursor().selectedText();
+  if (!selected.isEmpty() && !selected.contains(QChar::ParagraphSeparator))
+    findEdit->setText(selected);
+
+  auto *nextBtn = new QPushButton(QStringLiteral("Find next"), dlg);
+  auto *replBtn = new QPushButton(QStringLiteral("Replace"), dlg);
+  auto *allBtn = new QPushButton(QStringLiteral("Replace all"), dlg);
+
+  auto *lay = new QVBoxLayout(dlg);
+  lay->addWidget(findEdit);
+  lay->addWidget(replEdit);
+  auto *row = new QHBoxLayout();
+  row->addWidget(nextBtn);
+  row->addWidget(replBtn);
+  row->addWidget(allBtn);
+  lay->addLayout(row);
+
+  auto findNext = [this, findEdit] {
+    const QString needle = findEdit->text();
+    if (needle.isEmpty())
+      return false;
+    if (m_editor->find(needle))
+      return true;
+    QTextCursor cursor = m_editor->textCursor();
+    cursor.movePosition(QTextCursor::Start);
+    m_editor->setTextCursor(cursor);
+    if (m_editor->find(needle))
+      return true;
+    m_status->setText(QStringLiteral("Not found"));
+    return false;
+  };
+
+  connect(nextBtn, &QPushButton::clicked, this, [findNext] { findNext(); });
+  connect(findEdit, &QLineEdit::returnPressed, this, [findNext] { findNext(); });
+  connect(replBtn, &QPushButton::clicked, this, [this, findEdit, replEdit, findNext] {
+    if (m_editor->isReadOnly()) {
+      m_status->setText(QStringLiteral("Cannot edit while debugging"));
+      return;
+    }
+    const QString needle = findEdit->text();
+    if (needle.isEmpty())
+      return;
+    QTextCursor cursor = m_editor->textCursor();
+    if (cursor.hasSelection() && cursor.selectedText() == needle)
+      cursor.insertText(replEdit->text());
+    findNext();
+  });
+  connect(allBtn, &QPushButton::clicked, this, [this, findEdit, replEdit] {
+    if (m_editor->isReadOnly()) {
+      m_status->setText(QStringLiteral("Cannot edit while debugging"));
+      return;
+    }
+    const QString needle = findEdit->text();
+    if (needle.isEmpty())
+      return;
+    QTextCursor edit = m_editor->textCursor();
+    edit.beginEditBlock();
+    int count = 0;
+    QTextCursor found = m_editor->document()->find(needle, 0);
+    while (!found.isNull()) {
+      found.insertText(replEdit->text());
+      ++count;
+      found = m_editor->document()->find(needle, found);
+    }
+    edit.endEditBlock();
+    m_status->setText(QStringLiteral("%1 replacement(s)").arg(count));
+  });
+
+  dlg->resize(420, 140);
+  dlg->show();
+  findEdit->setFocus();
+  findEdit->selectAll();
+}
+
 bool MainWindow::prepareSession(bool resetVm) {
   try {
     if (resetVm) {
@@ -530,6 +630,7 @@ void MainWindow::refreshDebugViews() {
 }
 
 void MainWindow::runUntilBreakOrWait() {
+  m_vm.reset_step_budget();
   try {
     while (m_vm.ip < m_vm.code.size() && m_vm.outcome == GameOutcome::InProgress &&
            !m_vm.is_waiting_choice) {
@@ -575,6 +676,7 @@ void MainWindow::debugContinue() {
     return;
   }
   // Step once to leave the current breakpoint, then run to the next
+  m_vm.reset_step_budget();
   try {
     m_vm.step_once();
   } catch (const std::exception &e) {
@@ -594,6 +696,7 @@ void MainWindow::debugStep() {
     refreshDebugViews();
     return;
   }
+  m_vm.reset_step_budget();
   try {
     // Step at source-line granularity
     const int startLine = m_vm.current_source_line();
